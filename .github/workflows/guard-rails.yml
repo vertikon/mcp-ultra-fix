@@ -1,0 +1,96 @@
+name: Guard Rails
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  prevent-seed-imports:
+    name: Prevent Seed Imports in SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for forbidden imports from mcp-ultra seed
+        run: |
+          echo "Checking for imports from mcp-ultra seed..."
+
+          # Check for any imports from github.com/vertikon/mcp-ultra
+          FORBIDDEN=$(git grep -nE 'github\.com/vertikon/mcp-ultra[^-]' -- '*.go' '**/*.go' || true)
+
+          if [ -n "$FORBIDDEN" ]; then
+            echo "❌ ERROR: SDK must NOT import from mcp-ultra seed template!"
+            echo ""
+            echo "Found forbidden imports:"
+            echo "$FORBIDDEN"
+            echo ""
+            echo "The SDK (mcp-ultra-fix) is a shared library and must be self-contained."
+            echo "It cannot depend on the mcp-ultra template (seed)."
+            exit 1
+          fi
+
+          echo "✅ No forbidden imports found"
+
+  prevent-internal-imports:
+    name: Prevent Internal Imports Between MCPs
+    runs-on: ubuntu-latest
+    if: contains(github.repository, 'mcp-wa-')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for cross-MCP internal imports
+        run: |
+          echo "Checking for internal imports from other MCPs..."
+
+          # Get current MCP name
+          CURRENT_MCP=$(basename $(pwd))
+
+          # Check for any internal/ imports from other MCPs
+          FORBIDDEN=$(git grep -nE 'github\.com/vertikon/mcp-wa-[^/]+/internal' -- '*.go' '**/*.go' | grep -v "$CURRENT_MCP" || true)
+
+          if [ -n "$FORBIDDEN" ]; then
+            echo "❌ ERROR: MCP must NOT import internal packages from other MCPs!"
+            echo ""
+            echo "Found forbidden imports:"
+            echo "$FORBIDDEN"
+            echo ""
+            echo "Use the shared SDK (mcp-ultra-fix) for shared code instead."
+            exit 1
+          fi
+
+          echo "✅ No cross-MCP internal imports found"
+
+  verify-sdk-usage:
+    name: Verify SDK Usage
+    runs-on: ubuntu-latest
+    if: contains(github.repository, 'mcp-wa-')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify SDK is used for common packages
+        run: |
+          echo "Verifying SDK usage for common packages..."
+
+          PACKAGES="logger config nats postgres redis security telemetry domain version"
+          VIOLATIONS=""
+
+          for pkg in $PACKAGES; do
+            # Check if MCP has local pkg/$pkg instead of using SDK
+            if [ -d "pkg/$pkg" ]; then
+              echo "⚠️  WARNING: Found local pkg/$pkg - should use SDK"
+              VIOLATIONS="$VIOLATIONS\n- pkg/$pkg (should use github.com/vertikon/mcp-ultra-fix/pkg/$pkg)"
+            fi
+          done
+
+          if [ -n "$VIOLATIONS" ]; then
+            echo ""
+            echo "❌ ERROR: Local packages found that should use SDK:"
+            echo -e "$VIOLATIONS"
+            echo ""
+            echo "Migrate to SDK: github.com/vertikon/mcp-ultra-fix/pkg/*"
+            exit 1
+          fi
+
+          echo "✅ No local packages found - SDK usage verified"
